@@ -75,6 +75,16 @@
             z-index: 10;
         }
 
+        #upload-status {
+            font-size: 12px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+        }
+
+        #upload-status.error {
+            color: var(--danger-color);
+        }
+
         #left-sidebar {
             grid-area: sidebar;
             background-color: var(--bg-secondary);
@@ -97,6 +107,7 @@
         #editor-canvas {
             position: absolute;
             background-color: transparent;
+            transform-origin: top left;
             image-rendering: -moz-crisp-edges;
             image-rendering: -webkit-crisp-edges;
             image-rendering: pixelated;
@@ -112,31 +123,67 @@
         }
         
         #cutter-controls {
-            padding: 10px;
+            padding: 12px 16px;
             border-bottom: 1px solid var(--border-color);
             background-color: var(--bg-secondary);
             flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        #sprite-detection-status {
+            color: var(--text-secondary);
+            font-size: 14px;
+        }
+
+        #sprite-detection-status.error {
+            color: var(--danger-color);
+        }
+
+        #sprite-loading-spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid var(--border-color);
+            border-top-color: var(--accent-primary);
+            border-radius: 50%;
+            animation: sprite-spin 0.8s linear infinite;
+        }
+
+        #sprite-loading-spinner[hidden] {
+            display: none;
+        }
+
+        @keyframes sprite-spin {
+            to { transform: rotate(360deg); }
         }
         
         #sprite-grid {
             flex-grow: 1;
             overflow-y: auto;
-            padding: 15px;
+            padding: 16px;
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-            gap: 15px;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            grid-auto-rows: 195px;
+            align-content: start;
+            gap: 12px;
         }
 
         .sprite-preview-item {
             background-color: var(--bg-secondary);
             border: 1px solid var(--border-color);
-            border-radius: 4px;
-            padding: 5px;
+            border-radius: 8px;
+            padding: 8px;
             text-align: center;
-            display: flex;
-            flex-direction: column;
+            display: grid;
+            grid-template-rows: minmax(0, 1fr) auto auto auto;
+            justify-items: center;
             align-items: center;
-            gap: 5px;
+            gap: 6px;
+            min-width: 0;
+            overflow: hidden;
+            box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
         }
         .sprite-preview-item canvas {
             background-image:
@@ -148,10 +195,37 @@
             background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
             border: 1px solid var(--border-color);
             max-width: 100%;
+            max-height: 110px;
+            width: auto;
+            height: auto;
+            image-rendering: pixelated;
         }
         .sprite-preview-item p {
             font-size: 11px;
             color: var(--text-secondary);
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .sprite-select {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+        }
+        .sprite-preview-item .btn {
+            padding: 4px 10px;
+            font-size: 12px;
+        }
+
+        @media (max-width: 600px) {
+            #sprite-grid {
+                grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+                grid-auto-rows: 180px;
+                padding: 10px;
+                gap: 8px;
+            }
         }
 
         /* 4. Settings Panel */
@@ -256,6 +330,7 @@
         <header id="top-toolbar">
             <input type="file" id="upload-input" accept="image/*" style="display: none;">
             <button id="upload-btn" class="btn">Upload Image</button>
+            <span id="upload-status" role="status" aria-live="polite"></span>
             <button id="undo-btn" class="btn" disabled>Undo</button>
             <button id="redo-btn" class="btn" disabled>Redo</button>
             <span style="width: 1px; height: 60%; background: var(--border-color);"></span>
@@ -290,7 +365,7 @@
                 <div class="tool-group options-color-remove" style="display:none;">
                     <label for="color-remove-intensity">Tolerance: <span id="color-remove-intensity-label">30</span></label>
                     <input type="range" id="color-remove-intensity" min="0" max="255" value="30">
-                    <button id="color-remove-apply-btn" class="btn">Remove Color from Image</button>
+                    <span style="font-size: 12px; color: var(--text-secondary);">Click an image color to remove it.</span>
                 </div>
                 <div class="tool-group options-selection" style="display:none;">
                     <label>Selection Mode</label>
@@ -314,8 +389,10 @@
             <div id="cutter-view">
                 <div id="cutter-controls">
                     <button id="detect-sprites-btn" class="btn">Detect Sprites</button>
+                    <button id="group-selected-sprites-btn" class="btn" disabled>Group Selected (Keep Spacing)</button>
                     <button id="download-all-sprites-btn" class="btn" disabled>Download All (.zip)</button>
-                    <span id="sprite-detection-status" style="margin-left: 10px; font-size: 14px; color: var(--text-secondary);"></span>
+                    <span id="sprite-detection-status" role="status" aria-live="polite"></span>
+                    <span id="sprite-loading-spinner" hidden aria-hidden="true"></span>
                 </div>
                 <div id="sprite-grid"></div>
             </div>
@@ -368,21 +445,52 @@ document.addEventListener('DOMContentLoaded', () => {
         const bytes = [];
         for (let i = 0; i < length; i++) {
             bytes.push(num & 0xff);
-            num >>= 8;
+            num = Math.floor(num / 256);
         }
         return bytes;
     }
 
-    function createMinimalZip(files) {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let value = n;
+        for (let bit = 0; bit < 8; bit++) {
+            value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        }
+        crcTable[n] = value >>> 0;
+    }
+
+    function yieldToBrowser() {
+        return new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    async function calculateCrc32(bytes, onProgress) {
+        let crc = 0xffffffff;
+        const chunkSize = 262144;
+        for (let start = 0; start < bytes.length; start += chunkSize) {
+            const end = Math.min(start + chunkSize, bytes.length);
+            for (let i = start; i < end; i++) {
+                crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+            }
+            onProgress(end / Math.max(bytes.length, 1));
+            if (end < bytes.length) await yieldToBrowser();
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    async function createMinimalZip(files, onProgress) {
         let zipParts = [];
         let centralDirectory = [];
         let offset = 0;
 
-        files.forEach((file, i) => {
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
             // file.content is expected to be a Uint8Array for binary files
             const fileContentBytes = file.content; 
             const fileName = file.name;
             const fileNameBytes = new TextEncoder().encode(fileName); // Filename is always text
+            const crc32 = await calculateCrc32(fileContentBytes, progress => {
+                onProgress(i, progress);
+            });
 
             // Local file header
             const localFileHeader = [
@@ -390,9 +498,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 0x14, 0x00, // Version needed to extract (2.0)
                 0x00, 0x00, // General purpose bit flag (no compression, no encryption)
                 0x00, 0x00, // Compression method (0 = store)
-                0x00, 0x00, // Last mod time (dummy)
-                0x00, 0x00, // Last mod date (dummy)
-                0x00, 0x00, 0x00, 0x00, // CRC-32 (dummy, not calculated for simplicity)
+                0x00, 0x00, // Last mod time
+                0x21, 0x00, // Last mod date (January 1, 1980)
+                ...intToBytesLE(crc32, 4), // CRC-32
                 ...intToBytesLE(fileContentBytes.length, 4), // Compressed size
                 ...intToBytesLE(fileContentBytes.length, 4), // Uncompressed size
                 ...intToBytesLE(fileNameBytes.length, 2), // Filename length
@@ -414,8 +522,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 0x00, 0x00, // General purpose bit flag
                 0x00, 0x00, // Compression method
                 0x00, 0x00, // Last mod time
-                0x00, 0x00, // Last mod date
-                0x00, 0x00, 0x00, 0x00, // CRC-32
+                0x21, 0x00, // Last mod date (January 1, 1980)
+                ...intToBytesLE(crc32, 4), // CRC-32
                 ...intToBytesLE(fileContentBytes.length, 4), // Compressed size
                 ...intToBytesLE(fileContentBytes.length, 4), // Uncompressed size
                 ...intToBytesLE(fileNameBytes.length, 2), // File name length
@@ -434,7 +542,7 @@ document.addEventListener('DOMContentLoaded', () => {
             centralDirectory.push(central);
 
             offset += header.length + fileContentBytes.length;
-        });
+        }
 
         const centralSize = centralDirectory.reduce((sum, part) => sum + part.length, 0);
         const centralOffset = offset;
@@ -463,6 +571,7 @@ document.addEventListener('DOMContentLoaded', () => {
         mainContent: document.getElementById('main-content'),
         uploadBtn: document.getElementById('upload-btn'),
         uploadInput: document.getElementById('upload-input'),
+        uploadStatus: document.getElementById('upload-status'),
         undoBtn: document.getElementById('undo-btn'),
         redoBtn: document.getElementById('redo-btn'),
         resetZoomBtn: document.getElementById('reset-zoom-btn'),
@@ -481,8 +590,10 @@ document.addEventListener('DOMContentLoaded', () => {
         cutterView: document.getElementById('cutter-view'),
         spriteGrid: document.getElementById('sprite-grid'),
         detectSpritesBtn: document.getElementById('detect-sprites-btn'),
+        groupSelectedSpritesBtn: document.getElementById('group-selected-sprites-btn'),
         downloadAllSpritesBtn: document.getElementById('download-all-sprites-btn'),
         spriteDetectionStatus: document.getElementById('sprite-detection-status'),
+        spriteLoadingSpinner: document.getElementById('sprite-loading-spinner'),
     };
     
     // --- App State ---
@@ -497,6 +608,7 @@ document.addEventListener('DOMContentLoaded', () => {
         lastPos: { x: 0, y: 0 },
         
         image: null,
+        sourceName: 'image',
         originalImageData: null, // For cutter and resets
         
         transform: {
@@ -588,19 +700,44 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Image Loading ---
-    dom.uploadBtn.addEventListener('click', () => dom.uploadInput.click());
+    dom.uploadBtn.addEventListener('click', () => {
+        dom.uploadInput.value = '';
+        dom.uploadStatus.textContent = 'Choose an image...';
+        dom.uploadStatus.classList.remove('error');
+        dom.uploadInput.click();
+    });
     dom.uploadInput.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        dom.uploadStatus.textContent = 'Loading image...';
+        state.sourceName = file.name
+            .replace(/\.[^.]+$/, '')
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'image';
         
         const reader = new FileReader();
-        reader.onload = (event) => {
-            state.image = new Image();
-            state.image.onload = () => {
+        reader.onerror = () => {
+            dom.uploadStatus.textContent = 'Could not read that file. Try another image.';
+            dom.uploadStatus.classList.add('error');
+        };
+        reader.onload = () => {
+            if (typeof reader.result !== 'string') {
+                dom.uploadStatus.textContent = 'Could not read that file. Try another image.';
+                dom.uploadStatus.classList.add('error');
+                return;
+            }
+
+            const image = new Image();
+            image.onerror = () => {
+                dom.uploadStatus.textContent = 'That file could not be decoded as an image.';
+                dom.uploadStatus.classList.add('error');
+            };
+            image.onload = () => {
+                state.image = image;
+                clearSelection();
                 // Set canvas to image size
-                dom.canvas.width = state.image.width;
-                dom.canvas.height = state.image.height;
-                dom.ctx.drawImage(state.image, 0, 0);
+                dom.canvas.width = image.width;
+                dom.canvas.height = image.height;
+                dom.ctx.drawImage(image, 0, 0);
                 
                 // Store initial state for undo and cutter
                 state.originalImageData = getCanvasData();
@@ -623,8 +760,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     linear-gradient(-45deg, transparent 75%, #444 75%)`;
                 dom.canvas.style.backgroundSize = `32px 32px`;
                 dom.canvas.style.backgroundPosition = `0 0, 0 16px, 16px -16px, -16px 0px`;
+                dom.uploadStatus.textContent = 'Image loaded.';
             };
-            state.image.src = event.target.result;
+            image.src = reader.result;
         };
         reader.readAsDataURL(file);
     });
@@ -690,12 +828,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     // Color Remove
-    function removeColor() {
+    function removeColor(targetColor = state.currentColor) {
         const imageData = getCanvasData();
         const data = imageData.data;
-        const [r1, g1, b1] = state.currentColor.match(/\w\w/g).map(x => parseInt(x, 16));
+        const [r1, g1, b1] = targetColor.match(/\w\w/g).map(x => parseInt(x, 16));
         const tolerance = state.colorRemoveIntensity;
-
         for (let i = 0; i < data.length; i += 4) {
             const r2 = data[i];
             const g2 = data[i+1];
@@ -710,7 +847,6 @@ document.addEventListener('DOMContentLoaded', () => {
         dom.ctx.putImageData(imageData, 0, 0);
         pushState(getCanvasData());
     }
-    document.getElementById('color-remove-apply-btn').addEventListener('click', removeColor);
 
     // Selection
     function updateSelectionOutline() {
@@ -719,14 +855,15 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
         const { x, y, width, height } = state.selection;
+        const left = Math.min(x, x + width);
+        const top = Math.min(y, y + height);
         const { scale, panX, panY } = state.transform;
-        const rect = dom.mainContent.getBoundingClientRect();
         
         dom.selectionOutline.style.display = 'block';
-        dom.selectionOutline.style.left = `${panX + (x * scale)}px`;
-        dom.selectionOutline.style.top = `${panY + (y * scale)}px`;
-        dom.selectionOutline.style.width = `${width * scale}px`;
-        dom.selectionOutline.style.height = `${height * scale}px`;
+        dom.selectionOutline.style.left = `${panX + (left * scale)}px`;
+        dom.selectionOutline.style.top = `${panY + (top * scale)}px`;
+        dom.selectionOutline.style.width = `${Math.abs(width) * scale}px`;
+        dom.selectionOutline.style.height = `${Math.abs(height) * scale}px`;
     }
 
     function clearSelection() {
@@ -751,7 +888,6 @@ document.addEventListener('DOMContentLoaded', () => {
             dom.ctx.drawImage(maskCanvas, 0, 0);
         }
         dom.ctx.globalCompositeOperation = 'source-over';
-        
         pushState(getCanvasData());
         clearSelection();
     }
@@ -812,15 +948,43 @@ document.addEventListener('DOMContentLoaded', () => {
         dom.clearSelectionBtn.disabled = false;
     }
 
+    function finalizeBoxSelection() {
+        if (!state.selection || state.selection.type !== 'box') return;
+        if (state.selection.width < 0) {
+            state.selection.x += state.selection.width;
+            state.selection.width *= -1;
+        }
+        if (state.selection.height < 0) {
+            state.selection.y += state.selection.height;
+            state.selection.height *= -1;
+        }
+        if (state.selection.width < 1 || state.selection.height < 1) {
+            clearSelection();
+        } else {
+            dom.clearSelectionBtn.disabled = false;
+            updateSelectionOutline();
+        }
+    }
 
     // --- Canvas Mouse Events ---
     dom.mainContent.addEventListener('mousedown', e => {
-        if (!state.image || e.button !== 0) return;
+        if (!state.image || spriteBusy || e.button !== 0) return;
         state.isDrawing = true;
         state.lastPos = getMousePos(e);
         
         if (state.currentTool === 'selection' && state.selectionMode === 'box') {
             state.selection = { type: 'box', x: state.lastPos.x, y: state.lastPos.y, width: 0, height: 0 };
+        }
+        if (state.currentTool === 'color-remove') {
+            const x = Math.floor(state.lastPos.x);
+            const y = Math.floor(state.lastPos.y);
+            if (x >= 0 && x < dom.canvas.width && y >= 0 && y < dom.canvas.height) {
+                const [r, g, b, alpha] = dom.ctx.getImageData(x, y, 1, 1).data;
+                if (alpha > 0) {
+                    removeColor(`#${[r, g, b].map(value => value.toString(16).padStart(2, '0')).join('')}`);
+                }
+            }
+            state.isDrawing = false;
         }
     });
 
@@ -857,20 +1021,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 break;
             case 'selection':
                 if (state.selectionMode === 'box') {
-                    // Normalize negative width/height
-                    if (state.selection.width < 0) {
-                        state.selection.x += state.selection.width;
-                        state.selection.width *= -1;
-                    }
-                    if (state.selection.height < 0) {
-                        state.selection.y += state.selection.height;
-                        state.selection.height *= -1;
-                    }
-                    if (state.selection.width < 1 || state.selection.height < 1) {
-                         clearSelection();
-                    } else {
-                        dom.clearSelectionBtn.disabled = false;
-                    }
+                    finalizeBoxSelection();
                 } else if (state.selectionMode === 'connected') {
                     floodFillSelect(Math.floor(state.lastPos.x), Math.floor(state.lastPos.y));
                 }
@@ -883,6 +1034,8 @@ document.addEventListener('DOMContentLoaded', () => {
             state.isDrawing = false;
             if (state.currentTool === 'brush' || state.currentTool === 'eraser') {
                  pushState(getCanvasData());
+            } else if (state.currentTool === 'selection' && state.selectionMode === 'box') {
+                finalizeBoxSelection();
             }
         }
         dom.toolCursorPreview.style.display = 'none';
@@ -893,6 +1046,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Spritesheet Cutter ---
     let detectedSprites = [];
+    let spriteBusy = false;
 
     function setView(mode) { // 'editor' or 'cutter'
         if (mode === 'editor') {
@@ -910,6 +1064,7 @@ document.addEventListener('DOMContentLoaded', () => {
             detectedSprites = [];
             dom.spriteGrid.innerHTML = '';
             dom.downloadAllSpritesBtn.disabled = true;
+            updateGroupSelectedSpritesButton();
             dom.spriteDetectionStatus.textContent = '';
         }
     }
@@ -919,115 +1074,375 @@ document.addEventListener('DOMContentLoaded', () => {
         setView(currentMode);
     });
     
-    dom.detectSpritesBtn.addEventListener('click', () => {
-        dom.spriteDetectionStatus.textContent = 'Detecting...';
-        dom.spriteGrid.innerHTML = '';
-        detectedSprites = [];
-        // Use a timeout to allow the UI to update before the heavy computation
-        setTimeout(() => {
+    function setSpriteBusy(isBusy, message, isError = false) {
+        spriteBusy = isBusy;
+        dom.detectSpritesBtn.disabled = isBusy;
+        updateGroupSelectedSpritesButton();
+        dom.downloadAllSpritesBtn.disabled = isBusy || detectedSprites.length === 0;
+        dom.uploadBtn.disabled = isBusy;
+        dom.editorCutterToggle.disabled = isBusy || !state.image;
+        dom.toolBtns.forEach(button => {
+            button.disabled = isBusy;
+        });
+        dom.undoBtn.disabled = isBusy || state.undoStack.length <= 1;
+        dom.redoBtn.disabled = isBusy || state.redoStack.length === 0;
+        dom.spriteLoadingSpinner.hidden = !isBusy;
+        dom.spriteDetectionStatus.textContent = message;
+        dom.spriteDetectionStatus.classList.toggle('error', isError);
+    }
+
+    function updateGroupSelectedSpritesButton() {
+        const selectedCount = detectedSprites.filter(sprite => sprite.selected).length;
+        dom.groupSelectedSpritesBtn.disabled = spriteBusy || selectedCount < 2;
+    }
+
+    function detectSpritesInChunks() {
+        return new Promise((resolve, reject) => {
             const imageData = getCanvasData();
             const { width, height, data } = imageData;
-            const visited = new Uint8Array(width * height);
-            
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const idx = y * width + x;
-                    if (data[idx * 4 + 3] > 0 && !visited[idx]) {
-                        // Found a new, unvisited, non-transparent pixel
-                        const spriteBox = { minX: x, minY: y, maxX: x, maxY: y };
-                        const q = [[x, y]];
-                        visited[idx] = 1;
-                        
-                        while(q.length > 0) {
-                            const [cx, cy] = q.shift();
+            const pixelCount = width * height;
+            let stack;
+            try {
+                stack = new Uint32Array(pixelCount);
+            } catch (error) {
+                reject(error);
+                return;
+            }
 
-                            // Update bounds
-                            spriteBox.minX = Math.min(spriteBox.minX, cx);
-                            spriteBox.minY = Math.min(spriteBox.minY, cy);
-                            spriteBox.maxX = Math.max(spriteBox.maxX, cx);
-                            spriteBox.maxY = Math.max(spriteBox.maxY, cy);
-                            
-                            // Check neighbors
-                            [[cx+1, cy], [cx-1, cy], [cx, cy+1], [cx, cy-1]].forEach(([nx, ny]) => {
-                                const nIdx = ny * width + nx;
-                                if (nx >= 0 && nx < width && ny >= 0 && ny < height && !visited[nIdx] && data[nIdx * 4 + 3] > 0) {
-                                    visited[nIdx] = 1;
-                                    q.push([nx, ny]);
-                                }
-                            });
-                        }
-                        detectedSprites.push({
-                            x: spriteBox.minX,
-                            y: spriteBox.minY,
-                            width: spriteBox.maxX - spriteBox.minX + 1,
-                            height: spriteBox.maxY - spriteBox.minY + 1
-                        });
-                    }
+            const sprites = [];
+            let scanIndex = 0;
+            let stackSize = 0;
+            let processedPixels = 0;
+            let spriteBox = null;
+
+            function visitPixel(index) {
+                const alphaIndex = index * 4 + 3;
+                if (data[alphaIndex] !== 0) {
+                    data[alphaIndex] = 0;
+                    stack[stackSize++] = index;
                 }
             }
-            renderSpriteGrid();
-            dom.spriteDetectionStatus.textContent = `Found ${detectedSprites.length} sprites.`;
-        }, 10);
+
+            function processChunk() {
+                const deadline = performance.now() + 8;
+                while (performance.now() < deadline) {
+                    if (stackSize === 0) {
+                        if (spriteBox) {
+                            sprites.push({
+                                x: spriteBox.minX,
+                                y: spriteBox.minY,
+                                width: spriteBox.maxX - spriteBox.minX + 1,
+                                height: spriteBox.maxY - spriteBox.minY + 1,
+                                selected: false
+                            });
+                            spriteBox = null;
+                        }
+
+                        while (scanIndex < pixelCount &&
+                            data[scanIndex * 4 + 3] === 0 &&
+                            performance.now() < deadline) {
+                            scanIndex++;
+                        }
+                        if (scanIndex >= pixelCount) {
+                            resolve(sprites);
+                            return;
+                        }
+                        if (performance.now() >= deadline) break;
+
+                        const x = scanIndex % width;
+                        const y = Math.floor(scanIndex / width);
+                        spriteBox = { minX: x, minY: y, maxX: x, maxY: y };
+                        visitPixel(scanIndex++);
+                        continue;
+                    }
+
+                    const index = stack[--stackSize];
+                    const y = Math.floor(index / width);
+                    const x = index - y * width;
+                    spriteBox.minX = Math.min(spriteBox.minX, x);
+                    spriteBox.minY = Math.min(spriteBox.minY, y);
+                    spriteBox.maxX = Math.max(spriteBox.maxX, x);
+                    spriteBox.maxY = Math.max(spriteBox.maxY, y);
+                    processedPixels++;
+
+                    if (x > 0) visitPixel(index - 1);
+                    if (x + 1 < width) visitPixel(index + 1);
+                    if (y > 0) visitPixel(index - width);
+                    if (y + 1 < height) visitPixel(index + width);
+                }
+
+                dom.spriteDetectionStatus.textContent =
+                    `Detecting sprites... ${processedPixels.toLocaleString()} pixels checked`;
+                setTimeout(processChunk, 0);
+            }
+
+            processChunk();
+        });
+    }
+
+    dom.detectSpritesBtn.addEventListener('click', async () => {
+        detectedSprites = [];
+        dom.spriteGrid.replaceChildren();
+        setSpriteBusy(true, 'Detecting sprites...');
+        await yieldToBrowser();
+
+        try {
+            detectedSprites = await detectSpritesInChunks();
+            dom.spriteDetectionStatus.textContent = 'Preparing previews...';
+            await renderSpriteGrid();
+            setSpriteBusy(false, `Found ${detectedSprites.length} sprites.`);
+        } catch (error) {
+            console.error('Sprite detection failed:', error);
+            setSpriteBusy(false, `Sprite detection failed: ${error.message}`, true);
+        }
     });
     
-    function renderSpriteGrid() {
-        dom.spriteGrid.innerHTML = '';
-        detectedSprites.forEach((sprite, index) => {
+    function spritePngWorkerMain() {
+        self.onmessage = async event => {
+            const { imageBitmap, sprites } = event.data;
+            try {
+                for (let index = 0; index < sprites.length; index++) {
+                    const sprite = sprites[index];
+                    const canvas = new OffscreenCanvas(sprite.width, sprite.height);
+                    const context = canvas.getContext('2d');
+                    context.drawImage(
+                        imageBitmap,
+                        sprite.x, sprite.y, sprite.width, sprite.height,
+                        0, 0, sprite.width, sprite.height
+                    );
+                    const blob = await canvas.convertToBlob({ type: 'image/png' });
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    self.postMessage({
+                        type: 'sprite',
+                        index,
+                        name: `sprite_${index + 1}.png`,
+                        buffer: bytes.buffer
+                    }, [bytes.buffer]);
+                    self.postMessage({ type: 'progress', current: index + 1, total: sprites.length });
+                }
+                self.postMessage({ type: 'done' });
+            } catch (error) {
+                self.postMessage({
+                    type: 'error',
+                    message: error && error.message ? error.message : String(error)
+                });
+            } finally {
+                imageBitmap.close();
+            }
+        };
+    }
+
+    async function encodeSpritesInWorker(sprites, onProgress) {
+        const bitmap = await createImageBitmap(dom.canvas);
+        let workerUrl = null;
+        let worker = null;
+        let bitmapForTransfer = bitmap;
+        try {
+            workerUrl = URL.createObjectURL(new Blob(
+                [`(${spritePngWorkerMain.toString()})()`],
+                { type: 'text/javascript' }
+            ));
+            worker = new Worker(workerUrl);
+            const filesPromise = new Promise((resolve, reject) => {
+                const files = new Array(sprites.length);
+                worker.onmessage = event => {
+                    const message = event.data;
+                    if (message.type === 'sprite') {
+                        files[message.index] = {
+                            name: message.name,
+                            content: new Uint8Array(message.buffer)
+                        };
+                    } else if (message.type === 'progress') {
+                        onProgress(message.current, message.total);
+                    } else if (message.type === 'done') {
+                        resolve(files);
+                    } else if (message.type === 'error') {
+                        reject(new Error(message.message));
+                    }
+                };
+                worker.onerror = event => reject(new Error(event.message || 'The sprite encoder worker failed.'));
+                worker.onmessageerror = () => reject(new Error('Could not read the sprite encoder response.'));
+            });
+            worker.postMessage({ imageBitmap: bitmap, sprites }, [bitmap]);
+            bitmapForTransfer = null;
+            return await filesPromise;
+        } finally {
+            if (worker) worker.terminate();
+            if (workerUrl) URL.revokeObjectURL(workerUrl);
+            if (bitmapForTransfer) bitmapForTransfer.close();
+        }
+    }
+
+    async function encodeSpritesOnMainThread(sprites, onProgress) {
+        const files = [];
+        for (let index = 0; index < sprites.length; index++) {
+            const blob = await createSpritePng(sprites[index]);
+            files.push({
+                name: `sprite_${index + 1}.png`,
+                content: new Uint8Array(await blob.arrayBuffer())
+            });
+            onProgress(index + 1, sprites.length);
+        }
+        return files;
+    }
+
+    function createSpritePng(sprite) {
+        const spriteCanvas = document.createElement('canvas');
+        spriteCanvas.width = sprite.width;
+        spriteCanvas.height = sprite.height;
+        spriteCanvas.getContext('2d').drawImage(
+            dom.canvas,
+            sprite.x, sprite.y, sprite.width, sprite.height,
+            0, 0, sprite.width, sprite.height
+        );
+        return new Promise((resolve, reject) => {
+            spriteCanvas.toBlob(blob => {
+                if (blob) resolve(blob);
+                else reject(new Error('The browser could not encode a sprite as PNG.'));
+            }, 'image/png');
+        });
+    }
+
+    async function renderSpriteGrid() {
+        dom.spriteGrid.replaceChildren();
+        for (let index = 0; index < detectedSprites.length; index++) {
+            const sprite = detectedSprites[index];
             const item = document.createElement('div');
             item.className = 'sprite-preview-item';
             
             const previewCanvas = document.createElement('canvas');
-            previewCanvas.width = sprite.width;
-            previewCanvas.height = sprite.height;
+            const previewScale = Math.min(1, 128 / Math.max(sprite.width, sprite.height));
+            previewCanvas.width = Math.max(1, Math.round(sprite.width * previewScale));
+            previewCanvas.height = Math.max(1, Math.round(sprite.height * previewScale));
             const tempCtx = previewCanvas.getContext('2d');
-            tempCtx.putImageData(dom.ctx.getImageData(sprite.x, sprite.y, sprite.width, sprite.height), 0, 0);
+            tempCtx.drawImage(
+                dom.canvas,
+                sprite.x, sprite.y, sprite.width, sprite.height,
+                0, 0, previewCanvas.width, previewCanvas.height
+            );
 
             const label = document.createElement('p');
             label.textContent = `Sprite ${index+1} (${sprite.width}x${sprite.height})`;
 
+            const selectionLabel = document.createElement('label');
+            selectionLabel.className = 'sprite-select';
+            const selectionCheckbox = document.createElement('input');
+            selectionCheckbox.type = 'checkbox';
+            selectionCheckbox.checked = Boolean(sprite.selected);
+            selectionCheckbox.setAttribute('aria-label', `Select sprite ${index + 1} for grouping`);
+            selectionCheckbox.addEventListener('change', () => {
+                sprite.selected = selectionCheckbox.checked;
+                updateGroupSelectedSpritesButton();
+            });
+            selectionLabel.append(selectionCheckbox, document.createTextNode('Group'));
+
             const downloadBtn = document.createElement('button');
-            downloadBtn.textContent = '⬇️';
+            downloadBtn.textContent = 'Download PNG';
             downloadBtn.className = 'btn';
-            downloadBtn.style.padding = '2px 8px';
-            downloadBtn.onclick = () => downloadDataURL(previewCanvas.toDataURL('image/png'), `sprite_${index+1}.png`);
+            downloadBtn.addEventListener('click', async () => {
+                downloadBtn.disabled = true;
+                try {
+                    const pngBlob = await createSpritePng(sprite);
+                    downloadDataURL(URL.createObjectURL(pngBlob), `sprite_${index + 1}.png`);
+                } catch (error) {
+                    console.error('Sprite download failed:', error);
+                    dom.spriteDetectionStatus.textContent = `Sprite download failed: ${error.message}`;
+                    dom.spriteDetectionStatus.classList.add('error');
+                } finally {
+                    downloadBtn.disabled = false;
+                }
+            });
             
             item.appendChild(previewCanvas);
             item.appendChild(label);
+            item.appendChild(selectionLabel);
             item.appendChild(downloadBtn);
             dom.spriteGrid.appendChild(item);
-        });
+            if ((index + 1) % 24 === 0) {
+                dom.spriteDetectionStatus.textContent = `Preparing previews... ${index + 1} of ${detectedSprites.length}`;
+                await yieldToBrowser();
+            }
+        }
         dom.downloadAllSpritesBtn.disabled = detectedSprites.length === 0;
+        updateGroupSelectedSpritesButton();
     }
+
+    dom.groupSelectedSpritesBtn.addEventListener('click', async () => {
+        const selectedSprites = detectedSprites.filter(sprite => sprite.selected);
+        if (selectedSprites.length < 2) return;
+
+        const firstSelectedIndex = detectedSprites.indexOf(selectedSprites[0]);
+        const bounds = selectedSprites.reduce((result, sprite) => ({
+            minX: Math.min(result.minX, sprite.x),
+            minY: Math.min(result.minY, sprite.y),
+            maxX: Math.max(result.maxX, sprite.x + sprite.width),
+            maxY: Math.max(result.maxY, sprite.y + sprite.height)
+        }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+        const groupedSprite = {
+            x: bounds.minX,
+            y: bounds.minY,
+            width: bounds.maxX - bounds.minX,
+            height: bounds.maxY - bounds.minY,
+            selected: false
+        };
+        const selectedSet = new Set(selectedSprites);
+        detectedSprites = detectedSprites.filter(sprite => !selectedSet.has(sprite));
+        detectedSprites.splice(firstSelectedIndex, 0, groupedSprite);
+
+        setSpriteBusy(true, 'Grouping selected sprites...');
+        try {
+            await renderSpriteGrid();
+            setSpriteBusy(false, `Grouped ${selectedSprites.length} sprites into one image; original spacing is preserved.`);
+        } catch (error) {
+            console.error('Sprite grouping failed:', error);
+            setSpriteBusy(false, `Sprite grouping failed: ${error.message}`, true);
+        }
+    });
     
-    dom.downloadAllSpritesBtn.addEventListener('click', () => {
+    dom.downloadAllSpritesBtn.addEventListener('click', async () => {
         if (detectedSprites.length === 0) {
             dom.spriteDetectionStatus.textContent = 'No sprites to download.';
             return;
         }
 
-        const filesToZip = [];
-        detectedSprites.forEach((sprite, index) => {
-            const previewCanvas = document.createElement('canvas');
-            previewCanvas.width = sprite.width;
-            previewCanvas.height = sprite.height;
-            const tempCtx = previewCanvas.getContext('2d');
-            tempCtx.putImageData(dom.ctx.getImageData(sprite.x, sprite.y, sprite.width, sprite.height), 0, 0);
+        setSpriteBusy(true, `Preparing ${detectedSprites.length} sprite images...`);
+        await yieldToBrowser();
+        try {
+            const reportEncodingProgress = (current, total) => {
+                dom.spriteDetectionStatus.textContent = `Encoding sprite ${current} of ${total}...`;
+            };
+            const supportsOffscreenEncoding = typeof Worker === 'function' &&
+                typeof OffscreenCanvas !== 'undefined' &&
+                typeof OffscreenCanvas.prototype.convertToBlob === 'function' &&
+                typeof createImageBitmap === 'function';
+            let filesToZip;
 
-            // Get PNG data as Data URL, then convert to base64, then to Uint8Array
-            const dataURL = previewCanvas.toDataURL('image/png');
-            const base64 = dataURL.split(',')[1];
-            const binaryString = atob(base64); // Decode base64 to binary string
-            // Convert binary string to Uint8Array
-            const bytes = Uint8Array.from(binaryString, char => char.charCodeAt(0));
+            if (supportsOffscreenEncoding) {
+                try {
+                    filesToZip = await encodeSpritesInWorker(detectedSprites, reportEncodingProgress);
+                } catch (error) {
+                    console.warn('Offscreen sprite encoding failed; using the compatible encoder.', error);
+                    dom.spriteDetectionStatus.textContent =
+                        'Using the compatible sprite encoder...';
+                    filesToZip = await encodeSpritesOnMainThread(detectedSprites, reportEncodingProgress);
+                }
+            } else {
+                dom.spriteDetectionStatus.textContent = 'Using the compatible sprite encoder...';
+                filesToZip = await encodeSpritesOnMainThread(detectedSprites, reportEncodingProgress);
+            }
 
-            filesToZip.push({
-                name: `sprite_${index + 1}.png`,
-                content: bytes // This is now a Uint8Array
+            dom.spriteDetectionStatus.textContent = 'Building ZIP...';
+            const zipBlob = await createMinimalZip(filesToZip, (fileIndex, progress) => {
+                const percent = Math.round(progress * 100);
+                dom.spriteDetectionStatus.textContent =
+                    `Building ZIP... ${fileIndex + 1} of ${filesToZip.length} (${percent}%)`;
             });
-        });
-
-        const zipBlob = createMinimalZip(filesToZip);
-        downloadDataURL(URL.createObjectURL(zipBlob), 'sprites.zip');
+            downloadDataURL(URL.createObjectURL(zipBlob), `${state.sourceName}_sprites.zip`);
+            setSpriteBusy(false, `ZIP ready: ${filesToZip.length} sprites.`);
+        } catch (error) {
+            console.error('Sprite ZIP export failed:', error);
+            setSpriteBusy(false, `ZIP export failed: ${error.message}`, true);
+        }
     });
 
     // --- General UI & Settings ---
@@ -1110,6 +1525,9 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        if (dataURL.startsWith('blob:')) {
+            setTimeout(() => URL.revokeObjectURL(dataURL), 60000);
+        }
     }
 
     dom.downloadPngBtn.addEventListener('click', () => {
